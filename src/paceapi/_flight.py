@@ -22,6 +22,15 @@ class _Load[T]:
         self.task = task
         self.waiting: set[asyncio.Future[T | _Again]] = set()
 
+    async def wait(self) -> T | _Again:
+        """Wait on a future of our own, so cancellation affects only this caller."""
+        waiter: asyncio.Future[T | _Again] = asyncio.get_running_loop().create_future()
+        self.waiting.add(waiter)
+        try:
+            return await waiter
+        finally:
+            self.waiting.discard(waiter)
+
     async def stopped(self) -> None:
         """Wait until the load is over, however often the caller is cancelled meanwhile.
 
@@ -85,19 +94,16 @@ class Flight[K, T]:
                 flying = _Load(asyncio.ensure_future(load()))
                 self._loads[key] = flying
                 flying.task.add_done_callback(partial(self._landed, key, flying))
-            # Each caller waits on something of its own, which the load fills in when it
-            # is over. Cancelling a caller then cancels only that caller's waiting.
-            waiter: asyncio.Future[T | _Again] = asyncio.get_running_loop().create_future()
-            flying.waiting.add(waiter)
             try:
-                got = await waiter
-            finally:
-                flying.waiting.discard(waiter)
+                got = await flying.wait()
+            except BaseException as error:
                 if began and not flying.task.done():
                     self._leave(key, flying)
-                    # What this caller does next may be to close what the load is
-                    # using, so the load has stopped before it does.
-                    await flying.stopped()
+                    # A cancelled caller waits before closing what the load is using.
+                    # A coroutine being closed cannot suspend, even to wait for that.
+                    if not isinstance(error, GeneratorExit):
+                        await flying.stopped()
+                raise
             if not isinstance(got, _Again):
                 return got, began
 

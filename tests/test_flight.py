@@ -132,6 +132,25 @@ async def test_a_load_goes_with_the_caller_that_began_it() -> None:
     assert len(flight) == 0
 
 
+async def test_closing_the_caller_that_began_a_load_leaves_the_others_to_load_again() -> None:
+    flight: Flight[str, object] = Flight()
+    gone, other = Loader(), Loader("another's")
+    first = flight.run("k", gone)
+    first.send(None)  # wait for the load without a task, so we can close the coroutine
+    second = asyncio.create_task(flight.run("k", other))
+    await started()
+    assert gone.begun == 1
+    assert other.begun == 0
+
+    first.close()
+    assert len(flight) == 0
+    await started()
+    assert gone.cancelled == 1
+    assert other.begun == 1
+    other.go.set()
+    assert await second == ("another's", True)
+
+
 async def test_a_load_has_stopped_before_the_caller_that_began_it_goes_on() -> None:
     # What the caller does next may be to close what the load was using. A load takes a
     # moment to stop: a query is told to, a transaction is rolled back.
